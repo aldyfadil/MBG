@@ -1,746 +1,493 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
-  LayoutDashboard,
-  Package,
-  ArrowDownToLine,
-  ArrowUpFromLine,
-  History,
-  AlertTriangle,
-  Plus,
-  Search,
-  CheckCircle2,
-  XCircle,
-  Menu,
-  X,
-  Download,
-  Settings,
-  LogOut,
-  Loader2
+  LayoutDashboard, Package, ArrowDownToLine, ArrowUpFromLine,
+  History, Settings, Bell, Search, Sun, Moon, Plus, Edit2,
+  Trash2, AlertTriangle, FileDown, CheckCircle2, X
 } from 'lucide-react';
 
-// --- FIREBASE IMPORTS (Digunakan untuk penyimpanan bawaan platform ini) ---
-// Jika nanti dipindah ke Supabase, Anda bisa menghapus import ini dan menggantinya dengan Supabase Client
-import { initializeApp } from 'firebase/app';
-import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
-import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firestore';
-
-// --- INITIALIZE DATABASE CONNECTION ---
-let app, auth, db, appId;
-try {
-  if (typeof __firebase_config !== 'undefined') {
-    const firebaseConfig = JSON.parse(__firebase_config);
-    app = initializeApp(firebaseConfig);
-    auth = getAuth(app);
-    db = getFirestore(app);
-    appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
-  }
-} catch (error) {
-  console.warn("Berjalan secara lokal, menggunakan state di memori.", error);
-}
-
-// --- DATA DUMMY (Fallback jika DB kosong / offline) ---
-const fallbackItems = [
-  { id: 'ITM001', code: 'AQ-600', name: 'Aqua Botol 600ml', category: 'Minuman', unit: 'Dus', initialStock: 50, currentStock: 70, minStock: 10 },
-  { id: 'ITM002', code: 'IND-GRG', name: 'Indomie Goreng', category: 'Makanan', unit: 'Dus', initialStock: 100, currentStock: 5, minStock: 20 },
+// --- MOCK DATA ---
+const initialItems = [
+  { id: 1, sku: 'ITM-001', name: 'MacBook Pro M2', category: 'Elektronik', stock: 15, unit: 'Unit' },
+  { id: 2, sku: 'ITM-002', name: 'Ergonomic Chair', category: 'Furniture', stock: 4, unit: 'Pcs' },
+  { id: 3, sku: 'ITM-003', name: 'Mechanical Keyboard', category: 'Elektronik', stock: 8, unit: 'Pcs' },
+  { id: 4, sku: 'ITM-004', name: 'A4 Paper 80gsm', category: 'ATK', stock: 120, unit: 'Rim' },
 ];
 
-const fallbackTransactions = [
-  { id: 'TRX001', date: '2026-04-10', itemId: 'ITM001', type: 'in', qty: 50, note: 'Restock mingguan', reference: 'Supplier A' },
-  { id: 'TRX002', date: '2026-04-12', itemId: 'ITM001', type: 'out', qty: 30, note: 'Kirim ke Toko Cabang', reference: 'Tujuan 1' },
+const initialTransactions = [
+  { id: 1, date: '2023-10-25', type: 'IN', itemId: 1, qty: 20, ref: 'Apple Inc', notes: 'Restock bulanan' },
+  { id: 2, date: '2023-10-26', type: 'OUT', itemId: 1, qty: 5, ref: 'Tim IT', notes: 'Fasilitas karyawan baru' },
+  { id: 3, date: '2023-10-27', type: 'IN', itemId: 2, qty: 10, ref: 'IKEA', notes: 'Pembelian aset' },
 ];
 
 export default function App() {
-  // --- STATE MANAGEMENT ---
+  const [darkMode, setDarkMode] = useState(false);
   const [activeTab, setActiveTab] = useState('dashboard');
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [notification, setNotification] = useState(null);
-  const [loading, setLoading] = useState(true);
 
-  // Data States
-  const [user, setUser] = useState(null);
-  const [items, setItems] = useState([]);
-  const [transactions, setTransactions] = useState([]);
+  // States
+  const [items, setItems] = useState(initialItems);
+  const [transactions, setTransactions] = useState(initialTransactions);
 
-  // Modal & Form States
+  // Modals & Forms State
   const [isItemModalOpen, setIsItemModalOpen] = useState(false);
-  const [itemForm, setItemForm] = useState({ code: '', name: '', category: '', unit: '', initialStock: 0, minStock: 10 });
-  const [trxForm, setTrxForm] = useState({ date: new Date().toISOString().split('T')[0], itemId: '', qty: 1, note: '', reference: '' });
+  const [editingItem, setEditingItem] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [toast, setToast] = useState(null);
 
-  // --- DATABASE & AUTHENTICATION EFFECTS ---
-
-  // 1. Inisialisasi Auth
-  useEffect(() => {
-    if (!auth) {
-      // Jika berjalan di luar platform tanpa config DB, gunakan data fallback
-      setItems(fallbackItems);
-      setTransactions(fallbackTransactions);
-      setLoading(false);
-      return;
-    }
-
-    const initAuth = async () => {
-      try {
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          await signInWithCustomToken(auth, __initial_auth_token);
-        } else {
-          await signInAnonymously(auth);
-        }
-      } catch (e) {
-        console.error("Auth error:", e);
-      }
-    };
-    initAuth();
-
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  // 2. Fetch Data secara Real-time (Bisa diganti dengan Supabase select nantinya)
-  useEffect(() => {
-    if (!auth || !user) return;
-
-    const itemsRef = collection(db, 'artifacts', appId, 'users', user.uid, 'items');
-    const trxRef = collection(db, 'artifacts', appId, 'users', user.uid, 'transactions');
-
-    // Subscribe ke koleksi Barang
-    const unsubItems = onSnapshot(itemsRef, (snapshot) => {
-      const loadedItems = [];
-      snapshot.forEach(doc => loadedItems.push({ id: doc.id, ...doc.data() }));
-      setItems(loadedItems);
-      // Jika kosong (pertama kali), bisa masukkan data awal opsional di sini
-    }, (error) => console.error("Error fetching items:", error));
-
-    // Subscribe ke koleksi Transaksi
-    const unsubTrx = onSnapshot(trxRef, (snapshot) => {
-      const loadedTrx = [];
-      snapshot.forEach(doc => loadedTrx.push({ id: doc.id, ...doc.data() }));
-      // Urutkan berdasarkan tanggal terbaru
-      loadedTrx.sort((a, b) => new Date(b.date) - new Date(a.date));
-      setTransactions(loadedTrx);
-      setLoading(false);
-    }, (error) => console.error("Error fetching transactions:", error));
-
-    return () => {
-      unsubItems();
-      unsubTrx();
-    };
-  }, [user]);
-
-  // --- HELPER FUNCTIONS ---
-  const showNotification = (message, type = 'success') => {
-    setNotification({ message, type });
-    setTimeout(() => setNotification(null), 3000);
+  // Show Toast Notification
+  const showToast = (msg, type = 'success') => {
+    setToast({ msg, type });
+    setTimeout(() => setToast(null), 3000);
   };
 
-  const generateId = (prefix) => `${prefix}${Math.floor(Math.random() * 10000).toString().padStart(4, '0')}`;
+  // --- DERIVED DATA FOR DASHBOARD ---
+  const lowStockItems = useMemo(() => items.filter(i => i.stock <= 5), [items]);
+  const totalIn = useMemo(() => transactions.filter(t => t.type === 'IN').reduce((acc, curr) => acc + curr.qty, 0), [transactions]);
+  const totalOut = useMemo(() => transactions.filter(t => t.type === 'OUT').reduce((acc, curr) => acc + curr.qty, 0), [transactions]);
 
-  // --- ASYNC HANDLERS (Siap disesuaikan ke Supabase) ---
-
-  const handleAddItem = async (e) => {
+  // --- CRUD BARANG ---
+  const handleSaveItem = (e) => {
     e.preventDefault();
-    const newItemId = generateId('ITM');
-    const newItemData = {
-      ...itemForm,
-      initialStock: parseInt(itemForm.initialStock),
-      currentStock: parseInt(itemForm.initialStock),
-      minStock: parseInt(itemForm.minStock)
+    const formData = new FormData(e.target);
+    const newItem = {
+      id: editingItem ? editingItem.id : Date.now(),
+      sku: formData.get('sku'),
+      name: formData.get('name'),
+      category: formData.get('category'),
+      stock: parseInt(formData.get('stock')),
+      unit: formData.get('unit'),
     };
 
-    try {
-      if (auth && user) {
-        // Simpan ke Firestore (Nanti ganti dengan Supabase Insert)
-        await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'items', newItemId), newItemData);
-      } else {
-        // Fallback lokal
-        setItems([...items, { id: newItemId, ...newItemData }]);
-      }
-      setIsItemModalOpen(false);
-      setItemForm({ code: '', name: '', category: '', unit: '', initialStock: 0, minStock: 10 });
-      showNotification('Barang berhasil ditambahkan!');
-    } catch (error) {
-      showNotification('Gagal menambahkan barang', 'error');
-      console.error(error);
-    }
-  };
-
-  const handleDeleteItem = async (id) => {
-    if (window.confirm('Apakah Anda yakin ingin menghapus barang ini?')) {
-      try {
-        if (auth && user) {
-          // Hapus dari Firestore (Nanti ganti dengan Supabase Delete)
-          await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'items', id));
-        } else {
-          setItems(items.filter(item => item.id !== id));
-        }
-        showNotification('Barang dihapus.');
-      } catch (error) {
-        showNotification('Gagal menghapus barang', 'error');
-      }
-    }
-  };
-
-  const handleTransaction = async (e, type) => {
-    e.preventDefault();
-    const itemIndex = items.findIndex(i => i.id === trxForm.itemId);
-    if (itemIndex === -1) {
-      showNotification('Pilih barang terlebih dahulu!', 'error');
-      return;
-    }
-
-    const item = items[itemIndex];
-    const qty = parseInt(trxForm.qty);
-
-    if (type === 'out' && item.currentStock < qty) {
-      showNotification(`Stok tidak cukup! Sisa stok: ${item.currentStock}`, 'error');
-      return;
-    }
-
-    // Persiapkan data yang diupdate
-    const updatedItem = { ...item };
-    if (type === 'in') {
-      updatedItem.currentStock += qty;
+    if (editingItem) {
+      setItems(items.map(i => i.id === editingItem.id ? newItem : i));
+      showToast('Barang berhasil diupdate!');
     } else {
-      updatedItem.currentStock -= qty;
+      setItems([newItem, ...items]);
+      showToast('Barang baru berhasil ditambahkan!');
+    }
+    setIsItemModalOpen(false);
+    setEditingItem(null);
+  };
+
+  const handleDeleteItem = (id) => {
+    if (window.confirm('Yakin ingin menghapus barang ini? Data transaksi terkait mungkin akan terpengaruh.')) {
+      setItems(items.filter(i => i.id !== id));
+      showToast('Barang berhasil dihapus!', 'error');
+    }
+  };
+
+  // --- TRANSAKSI (MASUK / KELUAR) ---
+  const handleTransaction = (e, type) => {
+    e.preventDefault();
+    const formData = new FormData(e.target);
+    const itemId = parseInt(formData.get('itemId'));
+    const qty = parseInt(formData.get('qty'));
+    const targetItem = items.find(i => i.id === itemId);
+
+    if (!targetItem) return alert('Barang tidak ditemukan!');
+
+    // Validasi Stok Keluar
+    if (type === 'OUT' && qty > targetItem.stock) {
+      alert(`Gagal! Stok tidak cukup. Sisa stok ${targetItem.name} saat ini adalah ${targetItem.stock}.`);
+      return;
     }
 
-    const newTrxId = generateId('TRX');
-    const newTrxData = {
-      type,
-      ...trxForm,
-      qty: qty
+    const newTransaction = {
+      id: Date.now(),
+      date: formData.get('date'),
+      type: type,
+      itemId: itemId,
+      qty: qty,
+      ref: formData.get('ref'),
+      notes: formData.get('notes'),
     };
 
-    try {
-      if (auth && user) {
-        // 1. Update stok barang di DB
-        await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'items', item.id), updatedItem);
-        // 2. Catat transaksi di DB
-        await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'transactions', newTrxId), newTrxData);
-      } else {
-        // Fallback Lokal
-        const newItemsList = [...items];
-        newItemsList[itemIndex] = updatedItem;
-        setItems(newItemsList);
-        setTransactions([{ id: newTrxId, ...newTrxData }, ...transactions]);
+    // Update Stock
+    setItems(items.map(i => {
+      if (i.id === itemId) {
+        return { ...i, stock: type === 'IN' ? i.stock + qty : i.stock - qty };
       }
+      return i;
+    }));
 
-      setTrxForm({ date: new Date().toISOString().split('T')[0], itemId: '', qty: 1, note: '', reference: '' });
-      showNotification(`Barang ${type === 'in' ? 'Masuk' : 'Keluar'} berhasil dicatat!`);
-    } catch (error) {
-      showNotification('Gagal memproses transaksi', 'error');
-      console.error(error);
-    }
+    setTransactions([newTransaction, ...transactions]);
+    showToast(`Barang ${type === 'IN' ? 'Masuk' : 'Keluar'} berhasil dicatat!`);
+    e.target.reset();
   };
 
-  const exportToCSV = () => {
-    const headers = ['Tanggal', 'Kode Barang', 'Nama Barang', 'Tipe', 'Jumlah', 'Keterangan'];
-    const rows = transactions.map(trx => {
-      const item = items.find(i => i.id === trx.itemId);
-      return [
-        trx.date,
-        item?.code || '-',
-        item?.name || 'Barang Dihapus',
-        trx.type === 'in' ? 'Masuk' : 'Keluar',
-        trx.qty,
-        trx.note
-      ].join(',');
-    });
 
-    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(','), ...rows].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", "riwayat_transaksi_mbg.csv");
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  // --- DERIVED DATA (DASHBOARD) ---
-  const totalItems = items.length;
-  const totalStock = items.reduce((acc, curr) => acc + curr.currentStock, 0);
-  const lowStockItems = items.filter(item => item.currentStock <= item.minStock && item.currentStock > 0);
-  const outOfStockItems = items.filter(item => item.currentStock === 0);
-
-  const totalInThisMonth = transactions.filter(t => t.type === 'in').reduce((acc, curr) => acc + curr.qty, 0);
-  const totalOutThisMonth = transactions.filter(t => t.type === 'out').reduce((acc, curr) => acc + curr.qty, 0);
-
-  // --- COMPONENTS ---
-  const Sidebar = () => (
-    <aside className={`fixed inset-y-0 left-0 z-50 w-64 bg-gray-900 text-white transition-transform transform ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'} md:translate-x-0 md:static md:inset-auto flex flex-col`}>
-      <div className="flex items-center justify-between p-6 border-b border-gray-800">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 bg-blue-500 rounded-lg flex items-center justify-center font-bold text-lg">M</div>
-          <span className="text-xl font-bold tracking-wide">MBG System</span>
+  // --- RENDERERS ---
+  const renderDashboard = () => (
+    <div className="space-y-6 animate-in fade-in duration-500">
+      {/* Top Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-100 dark:border-slate-700 flex items-center justify-between">
+          <div>
+            <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Total Barang</p>
+            <h3 className="text-3xl font-bold text-slate-800 dark:text-white mt-1">{items.length}</h3>
+          </div>
+          <div className="w-12 h-12 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-xl flex items-center justify-center">
+            <Package size={24} />
+          </div>
         </div>
-        <button onClick={() => setIsSidebarOpen(false)} className="md:hidden text-gray-400 hover:text-white">
-          <X size={24} />
+        <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-100 dark:border-slate-700 flex items-center justify-between">
+          <div>
+            <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Total Barang Masuk</p>
+            <h3 className="text-3xl font-bold text-slate-800 dark:text-white mt-1">{totalIn}</h3>
+          </div>
+          <div className="w-12 h-12 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 rounded-xl flex items-center justify-center">
+            <ArrowDownToLine size={24} />
+          </div>
+        </div>
+        <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-100 dark:border-slate-700 flex items-center justify-between">
+          <div>
+            <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Total Barang Keluar</p>
+            <h3 className="text-3xl font-bold text-slate-800 dark:text-white mt-1">{totalOut}</h3>
+          </div>
+          <div className="w-12 h-12 bg-orange-50 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400 rounded-xl flex items-center justify-center">
+            <ArrowUpFromLine size={24} />
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Activity Chart Mockup */}
+        <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-100 dark:border-slate-700 lg:col-span-2">
+          <h3 className="text-lg font-bold text-slate-800 dark:text-white mb-6">Aktivitas Inventaris (Minggu Ini)</h3>
+          <div className="h-64 flex items-end justify-between gap-2">
+            {[40, 70, 45, 90, 65, 30, 85].map((val, i) => (
+              <div key={i} className="w-full flex flex-col justify-end items-center gap-2 group">
+                <div className="w-full bg-blue-100 dark:bg-slate-700 rounded-t-md relative h-full flex items-end">
+                  <div
+                    className="w-full bg-blue-600 dark:bg-blue-500 rounded-t-md transition-all duration-500 group-hover:bg-blue-500"
+                    style={{ height: `${val}%` }}
+                  ></div>
+                </div>
+                <span className="text-xs text-slate-400">H-{i + 1}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Low Stock Alert */}
+        <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-100 dark:border-slate-700">
+          <div className="flex items-center gap-2 mb-6">
+            <AlertTriangle className="text-red-500" size={20} />
+            <h3 className="text-lg font-bold text-slate-800 dark:text-white">Stok Menipis</h3>
+          </div>
+          {lowStockItems.length === 0 ? (
+            <p className="text-sm text-slate-500 dark:text-slate-400">Semua stok barang aman.</p>
+          ) : (
+            <div className="space-y-4">
+              {lowStockItems.map(item => (
+                <div key={item.id} className="flex justify-between items-center p-3 bg-red-50 dark:bg-red-900/10 border border-red-100 dark:border-red-900/30 rounded-xl">
+                  <div>
+                    <p className="font-semibold text-slate-800 dark:text-slate-200 text-sm">{item.name}</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">{item.sku}</p>
+                  </div>
+                  <span className="px-2 py-1 bg-red-100 dark:bg-red-900/50 text-red-600 dark:text-red-400 rounded-lg text-xs font-bold">
+                    Sisa {item.stock} {item.unit}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderItems = () => (
+    <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-100 dark:border-slate-700 overflow-hidden animate-in fade-in duration-500">
+      <div className="p-6 border-b border-slate-100 dark:border-slate-700 flex flex-col sm:flex-row justify-between items-center gap-4">
+        <div className="relative w-full sm:w-64">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+          <input
+            type="text"
+            placeholder="Cari barang..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full pl-10 pr-4 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 dark:text-white transition-all"
+          />
+        </div>
+        <button
+          onClick={() => { setEditingItem(null); setIsItemModalOpen(true); }}
+          className="w-full sm:w-auto flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-medium transition-all shadow-lg shadow-blue-600/20"
+        >
+          <Plus size={18} /> Tambah Barang
         </button>
       </div>
-      <nav className="flex-1 px-4 py-6 space-y-2 overflow-y-auto">
-        <SidebarItem icon={<LayoutDashboard size={20} />} label="Dashboard" id="dashboard" />
-        <SidebarItem icon={<Package size={20} />} label="Master Barang" id="master" />
-        <SidebarItem icon={<ArrowDownToLine size={20} />} label="Barang Masuk" id="masuk" />
-        <SidebarItem icon={<ArrowUpFromLine size={20} />} label="Barang Keluar" id="keluar" />
-        <SidebarItem icon={<History size={20} />} label="Riwayat Transaksi" id="riwayat" />
-      </nav>
-      <div className="p-4 border-t border-gray-800">
-        <div className="flex items-center gap-3 px-4 py-3 rounded-lg bg-gray-800">
-          <div className="w-10 h-10 rounded-full bg-blue-600 flex items-center justify-center font-bold">A</div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left border-collapse">
+          <thead>
+            <tr className="bg-slate-50 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400 text-sm border-b border-slate-100 dark:border-slate-700">
+              <th className="p-4 font-medium">Kode (SKU)</th>
+              <th className="p-4 font-medium">Nama Barang</th>
+              <th className="p-4 font-medium">Kategori</th>
+              <th className="p-4 font-medium">Stok</th>
+              <th className="p-4 font-medium text-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
+            {items.filter(i => i.name.toLowerCase().includes(searchQuery.toLowerCase()) || i.sku.toLowerCase().includes(searchQuery.toLowerCase())).map(item => (
+              <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                <td className="p-4 text-sm font-medium text-slate-800 dark:text-slate-200">{item.sku}</td>
+                <td className="p-4 text-sm text-slate-600 dark:text-slate-300">{item.name}</td>
+                <td className="p-4 text-sm text-slate-600 dark:text-slate-300">
+                  <span className="px-2.5 py-1 bg-slate-100 dark:bg-slate-700 rounded-lg text-xs">{item.category}</span>
+                </td>
+                <td className="p-4 text-sm font-bold">
+                  <span className={item.stock <= 5 ? 'text-red-500' : 'text-emerald-500'}>
+                    {item.stock} {item.unit}
+                  </span>
+                </td>
+                <td className="p-4 flex justify-end gap-2">
+                  <button onClick={() => { setEditingItem(item); setIsItemModalOpen(true); }} className="p-2 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded-lg transition-colors">
+                    <Edit2 size={16} />
+                  </button>
+                  <button onClick={() => handleDeleteItem(item.id)} className="p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg transition-colors">
+                    <Trash2 size={16} />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+
+  const renderTransactionForm = (type) => (
+    <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-100 dark:border-slate-700 p-6 max-w-2xl mx-auto animate-in fade-in slide-in-from-bottom-4 duration-500">
+      <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-100 dark:border-slate-700">
+        <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${type === 'IN' ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30' : 'bg-orange-50 text-orange-600 dark:bg-orange-900/30'}`}>
+          {type === 'IN' ? <ArrowDownToLine size={20} /> : <ArrowUpFromLine size={20} />}
+        </div>
+        <div>
+          <h2 className="text-xl font-bold text-slate-800 dark:text-white">Form Barang {type === 'IN' ? 'Masuk' : 'Keluar'}</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Catat pergerakan {type === 'IN' ? 'penambahan' : 'pengurangan'} stok barang.</p>
+        </div>
+      </div>
+
+      <form onSubmit={(e) => handleTransaction(e, type)} className="space-y-5">
+        <div className="grid grid-cols-2 gap-5">
           <div>
-            <p className="text-sm font-medium">Admin Gudang</p>
-            <p className="text-xs text-gray-400">Tersambung ke DB</p>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Tanggal</label>
+            <input type="date" name="date" required defaultValue={new Date().toISOString().split('T')[0]} className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-blue-500 dark:text-white outline-none" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Pilih Barang</label>
+            <select name="itemId" required className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-blue-500 dark:text-white outline-none">
+              <option value="">-- Pilih Barang --</option>
+              {items.map(item => (
+                <option key={item.id} value={item.id}>{item.sku} - {item.name} (Stok: {item.stock})</option>
+              ))}
+            </select>
           </div>
         </div>
-      </div>
-    </aside>
-  );
 
-  const SidebarItem = ({ icon, label, id }) => (
-    <button
-      onClick={() => { setActiveTab(id); setIsSidebarOpen(false); }}
-      className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-colors text-left ${activeTab === id ? 'bg-blue-600 text-white font-medium shadow-md' : 'text-gray-400 hover:bg-gray-800 hover:text-white'}`}
-    >
-      {icon}
-      <span>{label}</span>
-    </button>
-  );
-
-  // Jika sedang memuat data database
-  if (loading) {
-    return (
-      <div className="flex h-screen bg-gray-50 items-center justify-center">
-        <div className="flex flex-col items-center gap-3 text-gray-500">
-          <Loader2 className="animate-spin text-blue-500" size={32} />
-          <p className="font-medium animate-pulse">Menghubungkan ke Database...</p>
+        <div className="grid grid-cols-2 gap-5">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Jumlah</label>
+            <input type="number" name="qty" min="1" required placeholder="0" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-blue-500 dark:text-white outline-none" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">{type === 'IN' ? 'Supplier / Asal' : 'Tujuan / Pemakai'}</label>
+            <input type="text" name="ref" required placeholder={type === 'IN' ? 'Nama Supplier...' : 'Nama Divisi/Orang...'} className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-blue-500 dark:text-white outline-none" />
+          </div>
         </div>
+
+        <div>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">Keterangan</label>
+          <textarea name="notes" rows="3" placeholder="Tambahkan catatan opsional..." className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-blue-500 dark:text-white outline-none"></textarea>
+        </div>
+
+        <button type="submit" className={`w-full py-3 rounded-xl font-bold text-white transition-all shadow-lg ${type === 'IN' ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20' : 'bg-orange-600 hover:bg-orange-700 shadow-orange-600/20'}`}>
+          Simpan Transaksi
+        </button>
+      </form>
+    </div>
+  );
+
+  const renderHistory = () => (
+    <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-100 dark:border-slate-700 overflow-hidden animate-in fade-in duration-500">
+      <div className="p-6 border-b border-slate-100 dark:border-slate-700 flex justify-between items-center">
+        <h2 className="text-lg font-bold text-slate-800 dark:text-white">Riwayat Transaksi</h2>
+        <button className="flex items-center gap-2 text-sm font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 px-4 py-2 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors">
+          <FileDown size={16} /> Export
+        </button>
       </div>
-    );
-  }
+      <div className="overflow-x-auto">
+        <table className="w-full text-left border-collapse">
+          <thead>
+            <tr className="bg-slate-50 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400 text-sm border-b border-slate-100 dark:border-slate-700">
+              <th className="p-4 font-medium">Tanggal</th>
+              <th className="p-4 font-medium">Tipe</th>
+              <th className="p-4 font-medium">Barang</th>
+              <th className="p-4 font-medium">Jumlah</th>
+              <th className="p-4 font-medium">Referensi</th>
+              <th className="p-4 font-medium">Keterangan</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
+            {transactions.map(t => {
+              const item = items.find(i => i.id === t.itemId) || { name: 'Unknown', unit: '' };
+              return (
+                <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                  <td className="p-4 text-sm text-slate-600 dark:text-slate-300">{t.date}</td>
+                  <td className="p-4">
+                    <span className={`px-2.5 py-1 rounded-lg text-xs font-bold ${t.type === 'IN' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400'}`}>
+                      {t.type === 'IN' ? 'MASUK' : 'KELUAR'}
+                    </span>
+                  </td>
+                  <td className="p-4 text-sm font-medium text-slate-800 dark:text-slate-200">{item.name}</td>
+                  <td className="p-4 text-sm font-bold text-slate-800 dark:text-slate-200">{t.qty} {item.unit}</td>
+                  <td className="p-4 text-sm text-slate-600 dark:text-slate-300">{t.ref}</td>
+                  <td className="p-4 text-sm text-slate-500 dark:text-slate-400 italic max-w-xs truncate">{t.notes}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
 
   return (
-    <div className="flex h-screen bg-gray-50 font-sans text-gray-900 overflow-hidden">
-      {/* Sidebar */}
-      <Sidebar />
+    <div className={darkMode ? 'dark' : ''}>
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-sans flex transition-colors duration-300">
 
-      {/* Main Content */}
-      <main className="flex-1 flex flex-col h-screen overflow-hidden">
-        {/* Header */}
-        <header className="bg-white border-b border-gray-200 h-16 flex items-center justify-between px-4 sm:px-6 z-10 flex-shrink-0">
-          <div className="flex items-center gap-4">
-            <button onClick={() => setIsSidebarOpen(true)} className="md:hidden p-2 text-gray-600 hover:bg-gray-100 rounded-lg">
-              <Menu size={24} />
-            </button>
-            <h1 className="text-xl font-semibold capitalize hidden sm:block">
-              {activeTab.replace('-', ' ')}
-            </h1>
+        {/* SIDEBAR */}
+        <aside className="w-64 bg-white dark:bg-slate-800 border-r border-slate-100 dark:border-slate-700 hidden md:flex flex-col sticky top-0 h-screen">
+          <div className="h-20 flex items-center px-8 border-b border-slate-100 dark:border-slate-700">
+            <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center mr-3">
+              <Package className="text-white" size={20} />
+            </div>
+            <h1 className="text-xl font-bold tracking-tight text-slate-800 dark:text-white">Invent<span className="text-blue-600 dark:text-blue-500">Sync</span></h1>
           </div>
-          <div className="flex items-center gap-4">
-            {outOfStockItems.length > 0 && (
-              <div className="flex items-center gap-2 text-red-600 bg-red-50 px-3 py-1.5 rounded-full text-sm font-medium border border-red-100">
-                <AlertTriangle size={16} />
-                <span className="hidden sm:inline">{outOfStockItems.length} Stok Habis</span>
+
+          <nav className="flex-1 px-4 py-6 space-y-2">
+            <p className="px-4 text-xs font-bold text-slate-400 uppercase tracking-wider mb-4">Menu Utama</p>
+            {[
+              { id: 'dashboard', icon: LayoutDashboard, label: 'Dashboard' },
+              { id: 'items', icon: Package, label: 'Data Barang' },
+              { id: 'in', icon: ArrowDownToLine, label: 'Barang Masuk' },
+              { id: 'out', icon: ArrowUpFromLine, label: 'Barang Keluar' },
+              { id: 'history', icon: History, label: 'Riwayat' },
+            ].map(menu => (
+              <button
+                key={menu.id}
+                onClick={() => setActiveTab(menu.id)}
+                className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === menu.id ? 'bg-blue-50 text-blue-600 dark:bg-blue-900/40 dark:text-blue-400 font-semibold' : 'text-slate-500 hover:bg-slate-50 dark:text-slate-400 dark:hover:bg-slate-700/50'}`}
+              >
+                <menu.icon size={20} />
+                {menu.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="p-4">
+            <div className="bg-slate-50 dark:bg-slate-900/50 p-4 rounded-xl border border-slate-100 dark:border-slate-700 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-blue-100 dark:bg-blue-900/50 rounded-full flex items-center justify-center text-blue-600 dark:text-blue-400 font-bold">AD</div>
+                <div className="text-left">
+                  <p className="text-sm font-bold text-slate-800 dark:text-white">Admin</p>
+                  <p className="text-xs text-slate-500">Warehouse</p>
+                </div>
               </div>
-            )}
+            </div>
           </div>
-        </header>
+        </aside>
 
-        {/* Notification Toast */}
-        {notification && (
-          <div className={`fixed top-4 right-4 z-50 flex items-center gap-2 px-4 py-3 rounded-lg shadow-lg text-white animate-fade-in-down ${notification.type === 'error' ? 'bg-red-500' : 'bg-green-500'}`}>
-            {notification.type === 'error' ? <XCircle size={20} /> : <CheckCircle2 size={20} />}
-            <span className="font-medium">{notification.message}</span>
+        {/* MAIN CONTENT */}
+        <main className="flex-1 flex flex-col min-w-0 h-screen overflow-y-auto">
+          {/* TOPBAR */}
+          <header className="h-20 bg-white/80 dark:bg-slate-800/80 backdrop-blur-md border-b border-slate-100 dark:border-slate-700 sticky top-0 z-30 flex items-center justify-between px-8">
+            <h2 className="text-2xl font-bold text-slate-800 dark:text-white capitalize">
+              {activeTab === 'in' ? 'Barang Masuk' : activeTab === 'out' ? 'Barang Keluar' : activeTab}
+            </h2>
+            <div className="flex items-center gap-4">
+              <button className="p-2.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-colors relative">
+                <Bell size={20} />
+                {lowStockItems.length > 0 && <span className="absolute top-2 right-2 w-2 h-2 bg-red-500 rounded-full"></span>}
+              </button>
+              <button
+                onClick={() => setDarkMode(!darkMode)}
+                className="p-2.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-colors"
+              >
+                {darkMode ? <Sun size={20} /> : <Moon size={20} />}
+              </button>
+            </div>
+          </header>
+
+          <div className="p-8 pb-24">
+            {activeTab === 'dashboard' && renderDashboard()}
+            {activeTab === 'items' && renderItems()}
+            {activeTab === 'in' && renderTransactionForm('IN')}
+            {activeTab === 'out' && renderTransactionForm('OUT')}
+            {activeTab === 'history' && renderHistory()}
+          </div>
+        </main>
+
+        {/* MODAL TAMBAH/EDIT BARANG */}
+        {isItemModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm animate-in fade-in">
+            <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-300">
+              <div className="flex justify-between items-center p-6 border-b border-slate-100 dark:border-slate-700">
+                <h3 className="text-lg font-bold text-slate-800 dark:text-white">{editingItem ? 'Edit Barang' : 'Tambah Barang Baru'}</h3>
+                <button onClick={() => setIsItemModalOpen(false)} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                  <X size={20} />
+                </button>
+              </div>
+              <form onSubmit={handleSaveItem} className="p-6 space-y-4">
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Kode (SKU)</label>
+                    <input type="text" name="sku" required defaultValue={editingItem?.sku || `ITM-${Math.floor(Math.random() * 1000)}`} className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white outline-none" />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Kategori</label>
+                    <input type="text" name="category" required defaultValue={editingItem?.category} className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white outline-none" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Nama Barang</label>
+                  <input type="text" name="name" required defaultValue={editingItem?.name} className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white outline-none" />
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">{editingItem ? 'Stok Saat Ini' : 'Stok Awal'}</label>
+                    <input type="number" name="stock" required min="0" defaultValue={editingItem?.stock || 0} className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white outline-none" />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Satuan</label>
+                    <select name="unit" required defaultValue={editingItem?.unit || 'Pcs'} className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white outline-none">
+                      <option value="Pcs">Pcs</option>
+                      <option value="Unit">Unit</option>
+                      <option value="Kg">Kg</option>
+                      <option value="Box">Box</option>
+                      <option value="Rim">Rim</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="pt-4 flex gap-3">
+                  <button type="button" onClick={() => setIsItemModalOpen(false)} className="flex-1 px-4 py-2 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg font-medium hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors">Batal</button>
+                  <button type="submit" className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 transition-colors shadow-lg shadow-blue-600/20">Simpan</button>
+                </div>
+              </form>
+            </div>
           </div>
         )}
 
-        {/* Scrollable Content Area */}
-        <div className="flex-1 overflow-auto p-4 sm:p-6 pb-24">
-          <div className="max-w-7xl mx-auto space-y-6">
-
-            {/* === TAB: DASHBOARD === */}
-            {activeTab === 'dashboard' && (
-              <div className="space-y-6">
-                {/* Stats Grid */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-                  <div className="bg-white p-6 rounded-xl border border-gray-100 shadow-sm flex items-center gap-4">
-                    <div className="p-3 bg-blue-50 text-blue-600 rounded-lg"><Package size={24} /></div>
-                    <div>
-                      <p className="text-sm text-gray-500 font-medium">Total Barang</p>
-                      <p className="text-2xl font-bold text-gray-900">{totalItems}</p>
-                    </div>
-                  </div>
-                  <div className="bg-white p-6 rounded-xl border border-gray-100 shadow-sm flex items-center gap-4">
-                    <div className="p-3 bg-indigo-50 text-indigo-600 rounded-lg"><LayoutDashboard size={24} /></div>
-                    <div>
-                      <p className="text-sm text-gray-500 font-medium">Total Stok Aktif</p>
-                      <p className="text-2xl font-bold text-gray-900">{totalStock}</p>
-                    </div>
-                  </div>
-                  <div className="bg-white p-6 rounded-xl border border-gray-100 shadow-sm flex items-center gap-4">
-                    <div className="p-3 bg-green-50 text-green-600 rounded-lg"><ArrowDownToLine size={24} /></div>
-                    <div>
-                      <p className="text-sm text-gray-500 font-medium">Masuk (Total)</p>
-                      <p className="text-2xl font-bold text-gray-900">{totalInThisMonth}</p>
-                    </div>
-                  </div>
-                  <div className="bg-white p-6 rounded-xl border border-gray-100 shadow-sm flex items-center gap-4">
-                    <div className="p-3 bg-orange-50 text-orange-600 rounded-lg"><ArrowUpFromLine size={24} /></div>
-                    <div>
-                      <p className="text-sm text-gray-500 font-medium">Keluar (Total)</p>
-                      <p className="text-2xl font-bold text-gray-900">{totalOutThisMonth}</p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                  {/* Alert Section */}
-                  <div className="lg:col-span-1 space-y-6">
-                    <div className="bg-white border border-gray-100 shadow-sm rounded-xl p-5">
-                      <h3 className="font-semibold text-gray-800 mb-4 flex items-center gap-2">
-                        <AlertTriangle className="text-orange-500" size={20} />
-                        Peringatan Stok
-                      </h3>
-                      <div className="space-y-3">
-                        {outOfStockItems.map(item => (
-                          <div key={item.id} className="flex justify-between items-center p-3 bg-red-50 rounded-lg border border-red-100">
-                            <div>
-                              <p className="font-medium text-red-800 text-sm">{item.name}</p>
-                              <p className="text-xs text-red-600">Kode: {item.code}</p>
-                            </div>
-                            <span className="bg-red-200 text-red-800 text-xs px-2 py-1 rounded font-bold">Habis</span>
-                          </div>
-                        ))}
-                        {lowStockItems.map(item => (
-                          <div key={item.id} className="flex justify-between items-center p-3 bg-orange-50 rounded-lg border border-orange-100">
-                            <div>
-                              <p className="font-medium text-orange-800 text-sm">{item.name}</p>
-                              <p className="text-xs text-orange-600">Sisa: {item.currentStock} {item.unit}</p>
-                            </div>
-                            <span className="bg-orange-200 text-orange-800 text-xs px-2 py-1 rounded font-bold">Menipis</span>
-                          </div>
-                        ))}
-                        {lowStockItems.length === 0 && outOfStockItems.length === 0 && (
-                          <div className="text-center p-4 text-sm text-gray-500 bg-gray-50 rounded-lg border border-gray-100">
-                            Semua stok dalam keadaan aman.
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Simple Mock Chart (In vs Out) */}
-                  <div className="lg:col-span-2 bg-white border border-gray-100 shadow-sm rounded-xl p-6">
-                    <h3 className="font-semibold text-gray-800 mb-6">Ringkasan Aktivitas</h3>
-                    <div className="flex h-48 items-end gap-4 justify-around relative">
-                      {/* Y Axis Mock */}
-                      <div className="absolute left-0 top-0 bottom-0 w-8 flex flex-col justify-between text-xs text-gray-400 pb-6">
-                        <span>150</span><span>100</span><span>50</span><span>0</span>
-                      </div>
-                      <div className="w-full h-full border-b border-gray-200 absolute bottom-6 left-8 right-0"></div>
-
-                      {/* Mock Bars */}
-                      <div className="flex flex-col items-center gap-2 z-10">
-                        <div className="flex items-end gap-2 h-40">
-                          <div className="w-8 sm:w-12 bg-blue-500 rounded-t-sm" style={{ height: '40%' }}></div>
-                          <div className="w-8 sm:w-12 bg-gray-800 rounded-t-sm" style={{ height: '20%' }}></div>
-                        </div>
-                        <span className="text-xs text-gray-500 font-medium">Minggu 1</span>
-                      </div>
-                      <div className="flex flex-col items-center gap-2 z-10">
-                        <div className="flex items-end gap-2 h-40">
-                          <div className="w-8 sm:w-12 bg-blue-500 rounded-t-sm" style={{ height: '60%' }}></div>
-                          <div className="w-8 sm:w-12 bg-gray-800 rounded-t-sm" style={{ height: '35%' }}></div>
-                        </div>
-                        <span className="text-xs text-gray-500 font-medium">Minggu 2</span>
-                      </div>
-                      <div className="flex flex-col items-center gap-2 z-10">
-                        <div className="flex items-end gap-2 h-40">
-                          <div className="w-8 sm:w-12 bg-blue-500 rounded-t-sm" style={{ height: '80%' }}></div>
-                          <div className="w-8 sm:w-12 bg-gray-800 rounded-t-sm" style={{ height: '90%' }}></div>
-                        </div>
-                        <span className="text-xs text-gray-500 font-medium">Minggu 3</span>
-                      </div>
-                    </div>
-                    <div className="flex justify-center gap-6 mt-4">
-                      <div className="flex items-center gap-2 text-sm text-gray-600"><span className="w-3 h-3 bg-blue-500 rounded-full"></span> Barang Masuk</div>
-                      <div className="flex items-center gap-2 text-sm text-gray-600"><span className="w-3 h-3 bg-gray-800 rounded-full"></span> Barang Keluar</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* === TAB: MASTER BARANG === */}
-            {activeTab === 'master' && (
-              <div className="bg-white border border-gray-100 shadow-sm rounded-xl overflow-hidden">
-                <div className="p-4 sm:p-6 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <h2 className="text-lg font-semibold text-gray-800">Daftar Barang</h2>
-                  <button onClick={() => setIsItemModalOpen(true)} className="flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-medium transition-colors w-full sm:w-auto">
-                    <Plus size={18} /> Tambah Barang
-                  </button>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-gray-50 text-gray-500 text-sm border-b border-gray-200">
-                        <th className="px-6 py-4 font-medium">Kode</th>
-                        <th className="px-6 py-4 font-medium">Nama Barang</th>
-                        <th className="px-6 py-4 font-medium">Kategori</th>
-                        <th className="px-6 py-4 font-medium text-center">Stok</th>
-                        <th className="px-6 py-4 font-medium text-center">Status</th>
-                        <th className="px-6 py-4 font-medium text-right">Aksi</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {items.map(item => (
-                        <tr key={item.id} className="hover:bg-gray-50 transition-colors">
-                          <td className="px-6 py-4 text-sm font-medium text-gray-900">{item.code}</td>
-                          <td className="px-6 py-4 text-sm text-gray-800">{item.name}</td>
-                          <td className="px-6 py-4 text-sm text-gray-500">{item.category}</td>
-                          <td className="px-6 py-4 text-sm text-center font-semibold">{item.currentStock} <span className="text-xs font-normal text-gray-400">{item.unit}</span></td>
-                          <td className="px-6 py-4 text-center">
-                            {item.currentStock === 0 ? (
-                              <span className="inline-block px-2 py-1 bg-red-100 text-red-700 rounded-md text-xs font-medium">Habis</span>
-                            ) : item.currentStock <= item.minStock ? (
-                              <span className="inline-block px-2 py-1 bg-orange-100 text-orange-700 rounded-md text-xs font-medium">Menipis</span>
-                            ) : (
-                              <span className="inline-block px-2 py-1 bg-green-100 text-green-700 rounded-md text-xs font-medium">Aman</span>
-                            )}
-                          </td>
-                          <td className="px-6 py-4 text-right">
-                            <button onClick={() => handleDeleteItem(item.id)} className="text-red-500 hover:text-red-700 text-sm font-medium">Hapus</button>
-                          </td>
-                        </tr>
-                      ))}
-                      {items.length === 0 && (
-                        <tr><td colSpan="6" className="px-6 py-8 text-center text-gray-500">Belum ada data barang.</td></tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {/* === TAB: BARANG MASUK === */}
-            {activeTab === 'masuk' && (
-              <div className="max-w-2xl mx-auto bg-white border border-gray-100 shadow-sm rounded-xl p-6 sm:p-8">
-                <div className="flex items-center gap-3 mb-6 pb-6 border-b border-gray-100">
-                  <div className="p-3 bg-blue-50 text-blue-600 rounded-lg"><ArrowDownToLine size={24} /></div>
-                  <div>
-                    <h2 className="text-lg font-semibold text-gray-800">Input Barang Masuk</h2>
-                    <p className="text-sm text-gray-500">Tambahkan stok ke gudang</p>
-                  </div>
-                </div>
-                <form onSubmit={(e) => handleTransaction(e, 'in')} className="space-y-5">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Tanggal</label>
-                      <input type="date" required value={trxForm.date} onChange={(e) => setTrxForm({ ...trxForm, date: e.target.value })} className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all" />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Pilih Barang</label>
-                      <select required value={trxForm.itemId} onChange={(e) => setTrxForm({ ...trxForm, itemId: e.target.value })} className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all bg-white">
-                        <option value="">-- Pilih Barang --</option>
-                        {items.map(item => (
-                          <option key={item.id} value={item.id}>{item.code} - {item.name} (Stok: {item.currentStock})</option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Jumlah Masuk</label>
-                    <input type="number" min="1" required value={trxForm.qty} onChange={(e) => setTrxForm({ ...trxForm, qty: e.target.value })} className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all" />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Supplier (Opsional)</label>
-                    <input type="text" placeholder="Nama Supplier" value={trxForm.reference} onChange={(e) => setTrxForm({ ...trxForm, reference: e.target.value })} className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all" />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Catatan</label>
-                    <textarea rows="3" placeholder="Keterangan tambahan..." value={trxForm.note} onChange={(e) => setTrxForm({ ...trxForm, note: e.target.value })} className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"></textarea>
-                  </div>
-                  <div className="pt-4">
-                    <button type="submit" className="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-3 rounded-lg transition-colors shadow-md hover:shadow-lg">
-                      Simpan Barang Masuk
-                    </button>
-                  </div>
-                </form>
-              </div>
-            )}
-
-            {/* === TAB: BARANG KELUAR === */}
-            {activeTab === 'keluar' && (
-              <div className="max-w-2xl mx-auto bg-white border border-gray-100 shadow-sm rounded-xl p-6 sm:p-8">
-                <div className="flex items-center gap-3 mb-6 pb-6 border-b border-gray-100">
-                  <div className="p-3 bg-gray-800 text-white rounded-lg"><ArrowUpFromLine size={24} /></div>
-                  <div>
-                    <h2 className="text-lg font-semibold text-gray-800">Input Barang Keluar</h2>
-                    <p className="text-sm text-gray-500">Catat pengeluaran stok dari gudang</p>
-                  </div>
-                </div>
-                <form onSubmit={(e) => handleTransaction(e, 'out')} className="space-y-5">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Tanggal</label>
-                      <input type="date" required value={trxForm.date} onChange={(e) => setTrxForm({ ...trxForm, date: e.target.value })} className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-2 focus:ring-gray-800 outline-none transition-all" />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Pilih Barang</label>
-                      <select required value={trxForm.itemId} onChange={(e) => setTrxForm({ ...trxForm, itemId: e.target.value })} className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-2 focus:ring-gray-800 outline-none transition-all bg-white">
-                        <option value="">-- Pilih Barang --</option>
-                        {items.map(item => (
-                          <option key={item.id} value={item.id} disabled={item.currentStock === 0}>
-                            {item.code} - {item.name} (Sisa: {item.currentStock})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Jumlah Keluar</label>
-                    <input type="number" min="1" required value={trxForm.qty} onChange={(e) => setTrxForm({ ...trxForm, qty: e.target.value })} className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-2 focus:ring-gray-800 outline-none transition-all" />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Tujuan (Opsional)</label>
-                    <input type="text" placeholder="Toko Cabang, Customer, dll" value={trxForm.reference} onChange={(e) => setTrxForm({ ...trxForm, reference: e.target.value })} className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-2 focus:ring-gray-800 outline-none transition-all" />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Catatan</label>
-                    <textarea rows="3" placeholder="Keterangan tambahan..." value={trxForm.note} onChange={(e) => setTrxForm({ ...trxForm, note: e.target.value })} className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-2 focus:ring-gray-800 outline-none transition-all"></textarea>
-                  </div>
-                  <div className="pt-4">
-                    <button type="submit" className="w-full bg-gray-900 hover:bg-black text-white font-medium py-3 rounded-lg transition-colors shadow-md hover:shadow-lg">
-                      Simpan Barang Keluar
-                    </button>
-                  </div>
-                </form>
-              </div>
-            )}
-
-            {/* === TAB: RIWAYAT TRANSAKSI === */}
-            {activeTab === 'riwayat' && (
-              <div className="bg-white border border-gray-100 shadow-sm rounded-xl overflow-hidden">
-                <div className="p-4 sm:p-6 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <h2 className="text-lg font-semibold text-gray-800">Riwayat Pergerakan Stok</h2>
-                  <button onClick={exportToCSV} className="flex items-center justify-center gap-2 bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg font-medium transition-colors text-sm">
-                    <Download size={16} /> Export CSV
-                  </button>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-gray-50 text-gray-500 text-sm border-b border-gray-200">
-                        <th className="px-6 py-4 font-medium">Tanggal</th>
-                        <th className="px-6 py-4 font-medium">Barang</th>
-                        <th className="px-6 py-4 font-medium">Tipe</th>
-                        <th className="px-6 py-4 font-medium text-center">Jumlah</th>
-                        <th className="px-6 py-4 font-medium">Referensi / Tujuan</th>
-                        <th className="px-6 py-4 font-medium">Keterangan</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {transactions.map(trx => {
-                        const item = items.find(i => i.id === trx.itemId);
-                        return (
-                          <tr key={trx.id} className="hover:bg-gray-50 transition-colors">
-                            <td className="px-6 py-4 text-sm text-gray-600 whitespace-nowrap">{trx.date}</td>
-                            <td className="px-6 py-4 text-sm font-medium text-gray-900">{item ? item.name : <span className="text-gray-400 italic">Barang Dihapus</span>}</td>
-                            <td className="px-6 py-4">
-                              <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold ${trx.type === 'in' ? 'bg-blue-100 text-blue-700' : 'bg-gray-200 text-gray-800'}`}>
-                                {trx.type === 'in' ? <ArrowDownToLine size={12} /> : <ArrowUpFromLine size={12} />}
-                                {trx.type === 'in' ? 'Masuk' : 'Keluar'}
-                              </span>
-                            </td>
-                            <td className="px-6 py-4 text-sm text-center font-bold">
-                              <span className={trx.type === 'in' ? 'text-blue-600' : 'text-gray-900'}>
-                                {trx.type === 'in' ? '+' : '-'}{trx.qty}
-                              </span>
-                            </td>
-                            <td className="px-6 py-4 text-sm text-gray-600">{trx.reference || '-'}</td>
-                            <td className="px-6 py-4 text-sm text-gray-500 max-w-xs truncate">{trx.note || '-'}</td>
-                          </tr>
-                        );
-                      })}
-                      {transactions.length === 0 && (
-                        <tr><td colSpan="6" className="px-6 py-8 text-center text-gray-500">Belum ada riwayat transaksi.</td></tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-          </div>
-        </div>
-      </main>
-
-      {/* --- MODAL TAMBAH BARANG --- */}
-      {isItemModalOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-lg overflow-hidden animate-slide-up">
-            <div className="flex items-center justify-between p-5 border-b border-gray-100">
-              <h3 className="text-lg font-semibold text-gray-900">Tambah Master Barang</h3>
-              <button onClick={() => setIsItemModalOpen(false)} className="text-gray-400 hover:text-gray-600"><X size={20} /></button>
+        {/* TOAST NOTIFICATION */}
+        {toast && (
+          <div className="fixed bottom-6 right-6 z-50 animate-in slide-in-from-bottom-5">
+            <div className={`flex items-center gap-3 px-5 py-3 rounded-xl shadow-xl border ${toast.type === 'error' ? 'bg-red-50 border-red-200 text-red-700 dark:bg-red-900/80 dark:border-red-800 dark:text-red-200' : 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-900/80 dark:border-emerald-800 dark:text-emerald-200'}`}>
+              {toast.type === 'error' ? <AlertTriangle size={20} /> : <CheckCircle2 size={20} />}
+              <p className="font-medium text-sm">{toast.msg}</p>
             </div>
-            <form onSubmit={handleAddItem} className="p-5 space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Kode Barang *</label>
-                  <input type="text" required placeholder="Contoh: AQ-600" value={itemForm.code} onChange={e => setItemForm({ ...itemForm, code: e.target.value })} className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 outline-none" />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Kategori</label>
-                  <input type="text" placeholder="Contoh: Minuman" value={itemForm.category} onChange={e => setItemForm({ ...itemForm, category: e.target.value })} className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 outline-none" />
-                </div>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Nama Barang *</label>
-                <input type="text" required placeholder="Contoh: Aqua Botol 600ml" value={itemForm.name} onChange={e => setItemForm({ ...itemForm, name: e.target.value })} className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 outline-none" />
-              </div>
-              <div className="grid grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Satuan *</label>
-                  <input type="text" required placeholder="Pcs, Dus..." value={itemForm.unit} onChange={e => setItemForm({ ...itemForm, unit: e.target.value })} className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 outline-none" />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Stok Awal</label>
-                  <input type="number" min="0" required value={itemForm.initialStock} onChange={e => setItemForm({ ...itemForm, initialStock: e.target.value })} className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 outline-none" />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Min. Stok (Alert)</label>
-                  <input type="number" min="0" required value={itemForm.minStock} onChange={e => setItemForm({ ...itemForm, minStock: e.target.value })} className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 outline-none" />
-                </div>
-              </div>
-              <div className="pt-4 flex gap-3">
-                <button type="button" onClick={() => setIsItemModalOpen(false)} className="flex-1 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 font-medium">Batal</button>
-                <button type="submit" className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium shadow-sm">Simpan</button>
-              </div>
-            </form>
           </div>
-        </div>
-      )}
-
-      {/* Global CSS for basic animations */}
-      <style dangerouslySetInnerHTML={{
-        __html: `
-        @keyframes fadeInDown {
-          from { opacity: 0; transform: translateY(-20px); }
-          to { opacity: 1; transform: translateY(0); }
-        }
-        @keyframes slideUp {
-          from { opacity: 0; transform: translateY(20px); }
-          to { opacity: 1; transform: translateY(0); }
-        }
-        @keyframes fadeIn {
-          from { opacity: 0; }
-          to { opacity: 1; }
-        }
-        .animate-fade-in-down { animation: fadeInDown 0.3s ease-out forwards; }
-        .animate-slide-up { animation: slideUp 0.3s ease-out forwards; }
-        .animate-fade-in { animation: fadeIn 0.2s ease-out forwards; }
-      `}} />
+        )}
+      </div>
     </div>
   );
 }
